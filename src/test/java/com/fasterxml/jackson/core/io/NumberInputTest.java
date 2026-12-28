@@ -1,8 +1,11 @@
 package com.fasterxml.jackson.core.io;
 
 import java.math.BigInteger;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -105,6 +108,10 @@ class NumberInputTest
         assertTrue(NumberInput.looksLikeValidNumber("1.4E-45"));
         assertTrue(NumberInput.looksLikeValidNumber("1.4e+45"));
 
+        // Fully populated form: sign, integer part, fraction, signed exponent
+        assertTrue(NumberInput.looksLikeValidNumber("+1.2e+3"));
+        assertTrue(NumberInput.looksLikeValidNumber("-12.34E-56"));
+
         // https://github.com/FasterXML/jackson-core/issues/1308
         assertTrue(NumberInput.looksLikeValidNumber("0."));
         assertTrue(NumberInput.looksLikeValidNumber("6."));
@@ -139,5 +146,81 @@ class NumberInputTest
         assertFalse(NumberInput.looksLikeValidNumber("+."));
         assertFalse(NumberInput.looksLikeValidNumber("-E"));
         assertFalse(NumberInput.looksLikeValidNumber("+E"));
+
+        assertFalse(NumberInput.looksLikeValidNumber("1.2.3"));
+        assertFalse(NumberInput.looksLikeValidNumber("1.e5"));
+        assertFalse(NumberInput.looksLikeValidNumber("1e"));
+        assertFalse(NumberInput.looksLikeValidNumber("1e+"));
+        assertFalse(NumberInput.looksLikeValidNumber("1e5x"));
+        assertFalse(NumberInput.looksLikeValidNumber("1e5.0"));
+        assertFalse(NumberInput.looksLikeValidNumber("--1"));
+        assertFalse(NumberInput.looksLikeValidNumber("1 "));
+        assertFalse(NumberInput.looksLikeValidNumber(" 1"));
+        assertFalse(NumberInput.looksLikeValidNumber("0x1F"));
+    }
+
+    // [core#1649]: hand-rolled implementation must accept exactly what the
+    // original Regexp-based one did
+    @Test
+    void looksLikeValidNumberMatchesLegacyRegexps()
+    {
+        final Pattern patternFloat = Pattern.compile("[+-]?[0-9]*[\\.]?[0-9]+([eE][+-]?[0-9]+)?");
+        final Pattern patternTrailingDot = Pattern.compile("[+-]?[0-9]+[\\.]");
+        // Digit-class bounds ('0', '9') plus the chars just outside it ('/', ':')
+        // to catch off-by-one in digit checks; rest are the structural characters
+        final char[] alphabet = new char[] { '0', '9', '/', ':', '+', '-', '.', 'e', 'E' };
+
+        // Length 5 needed to reach forms combining both signs ("+1e+1") or
+        // integer + fraction + exponent ("1.2e3"); ~66k inputs, runs in ~50 msec
+        _verifyAgainstRegexps(patternFloat, patternTrailingDot, alphabet, "", 5);
+    }
+
+    // [core#1649]: long non-matching inputs must not cause catastrophic
+    // (polynomial) backtracking, as the old Regexp-based check did
+    @Test
+    @Timeout(value = 2000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void looksLikeValidNumberNoReDoS()
+    {
+        final String digits = _repeat('1', 50_000);
+
+        // digit run split ambiguously between "[0-9]*" and "[0-9]+", then fail
+        assertFalse(NumberInput.looksLikeValidNumber(digits + "x"));
+        assertFalse(NumberInput.looksLikeValidNumber("-" + digits + "!"));
+        // same but failing in the (missing) exponent digits
+        assertFalse(NumberInput.looksLikeValidNumber(digits + "e"));
+        assertFalse(NumberInput.looksLikeValidNumber("+" + digits + "E+"));
+        // and with fraction part present
+        assertFalse(NumberInput.looksLikeValidNumber(digits + "." + digits + "x"));
+
+        // long but valid inputs still accepted
+        assertTrue(NumberInput.looksLikeValidNumber(digits));
+        assertTrue(NumberInput.looksLikeValidNumber("-" + digits + "." + digits + "e+" + digits));
+        assertTrue(NumberInput.looksLikeValidNumber(digits + "."));
+    }
+
+    private static String _repeat(char c, int count)
+    {
+        StringBuilder sb = new StringBuilder(count);
+        for (int i = 0; i < count; ++i) {
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private void _verifyAgainstRegexps(Pattern patternFloat, Pattern patternTrailingDot,
+            char[] alphabet, String prefix, int remainingLength)
+    {
+        if (!prefix.isEmpty()) {
+            boolean exp = patternFloat.matcher(prefix).matches()
+                    || patternTrailingDot.matcher(prefix).matches();
+            assertEquals(exp, NumberInput.looksLikeValidNumber(prefix),
+                    "Mismatch for input '"+prefix+"'");
+        }
+        if (remainingLength > 0) {
+            for (char c : alphabet) {
+                _verifyAgainstRegexps(patternFloat, patternTrailingDot, alphabet,
+                        prefix + c, remainingLength - 1);
+            }
+        }
     }
 }
