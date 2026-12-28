@@ -88,7 +88,7 @@ class NumberOutputTest
     // but has been run to verify full range manually
     @Test
     // Comment out for manual testing:
-    @Disabled
+    @Disabled("Upstream-disabled: full int range check, manual-only, too slow for CI")
     void divBy1000FullRange() {
         // To get to Integer.MAX_VALUE, need to check for overflow
         for (int number = 0; number >= 0; ++number) {
